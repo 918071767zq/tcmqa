@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>问诊问卷</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="container" id="mainContainer">
+    <!-- 动态内容由JS渲染 -->
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/questions.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    const { esc, getVolumeFromUrl, findVolume, formatTime } = window.TCM_UTIL;
+    const volumeId = getVolumeFromUrl();
+    const volume = findVolume(volumeId);
+    const container = document.getElementById('mainContainer');
+
+    if (!volume) {
+      container.innerHTML = `
+        <div class="success-page">
+          <div class="icon">😕</div>
+          <h2>未找到问卷</h2>
+          <p>卷次 "${esc(volumeId)}" 不存在，请返回主页选择。</p>
+          <a class="btn btn-primary" href="index.html">返回主页</a>
+        </div>
+      `;
+      return;
+    }
+
+    // ===== 渲染问卷 =====
+    function renderQuestionnaire() {
+      const sectionsHtml = volume.sections.map(section => `
+        <div class="section">
+          <div class="section-title" style="background:${section.color}">
+            ${esc(section.title)}
+          </div>
+          ${section.questions.map(q => renderQuestion(section, q)).join('')}
+        </div>
+      `).join('');
+
+      container.innerHTML = `
+        <h1>
+          <span class="vol-tag" style="background:${volume.color}">${esc(volume.id)}</span>
+          ${esc(volume.title)}
+        </h1>
+        <p class="subtitle">${esc(volume.subtitle)}</p>
+        ${volume.description ? `<div class="description">${esc(volume.description)}</div>` : ''}
+
+        <div class="patient-info">
+          <h3>📋 患者基本信息</h3>
+          <div class="patient-row">
+            <label>姓名：<input type="text" id="pName" placeholder="请输入"></label>
+            <label>性别：
+              <span class="gender-pick" id="genderPick">
+                <span data-g="男">男</span>
+                <span data-g="女">女</span>
+              </span>
+            </label>
+            <label>年龄：<input type="number" id="pAge" placeholder="岁" min="1" max="120"></label>
+            <label>填表日期：<input type="date" id="pDate"></label>
+          </div>
+        </div>
+
+        <div class="progress-wrap">
+          <div class="progress-info">
+            <span>已完成：<strong id="answeredCount">0</strong> / ${totalQuestions()}</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        </div>
+
+        ${sectionsHtml}
+
+        <div class="doctor-zone">
+          <h2>⚕ 医生填写区（此区仅医生填写）</h2>
+          <div class="doctor-item">
+            <label>① 八纲辨证结论（阴阳/表里/寒热/虚实）</label>
+            <textarea data-doc="1"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>② 脏腑辨证（主要病位：哪个脏腑）</label>
+            <textarea data-doc="2"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>③ 主要病机（简述核心病机）</label>
+            <textarea data-doc="3"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>④ 治疗原则（治法）</label>
+            <textarea data-doc="4"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>⑤ 推荐方剂（主方及主要药物组成）</label>
+            <textarea data-doc="5" style="min-height: 80px"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>⑥ 随症加减</label>
+            <textarea data-doc="6"></textarea>
+          </div>
+          <div class="doctor-item">
+            <label>⑦ 饮食/生活禁忌</label>
+            <textarea data-doc="7"></textarea>
+          </div>
+        </div>
+
+        <div class="actions">
+          <button class="btn btn-secondary" id="btnSaveDraft">💾 保存草稿</button>
+          <button class="btn btn-secondary" id="btnPrint">🖨 打印</button>
+          <button class="btn btn-primary" id="btnSubmit">✅ 提交问卷</button>
+        </div>
+      `;
+
+      bindEvents();
+      setToday();
+      updateProgress();
+    }
+
+    function totalQuestions() {
+      return volume.sections.reduce((s, sec) => s + sec.questions.length, 0);
+    }
+
+    function renderQuestion(section, q) {
+      const optionsHtml = q.options.map(opt => `
+        <div class="option" data-q="${q.num}" data-letter="${opt.letter}">
+          <strong>${opt.letter}.</strong> ${esc(opt.text)}
+        </div>
+      `).join('');
+
+      return `
+        <div class="question" id="q-${q.num}">
+          <div>
+            <span class="q-num">${q.num}</span>
+            <span class="q-text">${esc(q.text)}</span>
+            ${q.multi ? '<span class="q-multi-tag">可多选</span>' : ''}
+          </div>
+          ${q.note ? `<div class="q-note">${esc(q.note)}</div>` : ''}
+          <div class="options">${optionsHtml}</div>
+        </div>
+      `;
+    }
+
+    function setToday() {
+      const t = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      document.getElementById('pDate').value =
+        `${t.getFullYear()}-${pad(t.getMonth()+1)}-${pad(t.getDate())}`;
+    }
+
+    // ===== 选项点击 =====
+    function bindEvents() {
+      // 性别选择
+      document.querySelectorAll('#genderPick span').forEach(el => {
+        el.addEventListener('click', () => {
+          document.querySelectorAll('#genderPick span').forEach(s => s.classList.remove('active'));
+          el.classList.add('active');
+        });
+      });
+
+      // 选项点击
+      document.querySelectorAll('.option').forEach(opt => {
+        opt.addEventListener('click', () => {
+          const qNum = opt.dataset.q;
+          const isMulti = opt.parentElement.querySelectorAll('.option').length > 0 &&
+                          document.getElementById(`q-${qNum}`).querySelector('.q-multi-tag') !== null;
+          if (isMulti) {
+            opt.classList.toggle('selected');
+          } else {
+            opt.parentElement.querySelectorAll('.option').forEach(s => s.classList.remove('selected'));
+            opt.classList.add('selected');
+          }
+          updateProgress();
+        });
+      });
+
+      // 按钮
+      document.getElementById('btnSaveDraft').addEventListener('click', saveDraft);
+      document.getElementById('btnPrint').addEventListener('click', () => window.print());
+      document.getElementById('btnSubmit').addEventListener('click', submitForm);
+    }
+
+    function updateProgress() {
+      const total = totalQuestions();
+      let answered = 0;
+      document.querySelectorAll('.question').forEach(q => {
+        if (q.querySelector('.option.selected')) {
+          q.classList.add('answered');
+          answered++;
+        } else {
+          q.classList.remove('answered');
+        }
+      });
+      const pct = total ? Math.round(answered * 100 / total) : 0;
+      document.getElementById('answeredCount').textContent = answered;
+      document.getElementById('progressPct').textContent = pct + '%';
+      document.getElementById('progressFill').style.width = pct + '%';
+    }
+
+    function collectAnswers() {
+      const answers = [];
+      volume.sections.forEach(section => {
+        section.questions.forEach(q => {
+          const qEl = document.getElementById(`q-${q.num}`);
+          const selected = qEl.querySelectorAll('.option.selected');
+          if (selected.length === 0) return;
+          const letters = Array.from(selected).map(s => s.dataset.letter);
+          const texts = Array.from(selected).map(s => {
+            const opt = q.options.find(o => o.letter === s.dataset.letter);
+            return opt ? `${opt.letter}. ${opt.text}` : '';
+          }).filter(Boolean);
+          answers.push({
+            section: section.title,
+            num: q.num,
+            question: q.text,
+            multi: q.multi,
+            answer: letters.join(','),
+            answerText: texts.join(' | ')
+          });
+        });
+      });
+      return answers;
+    }
+
+    function collectPatient() {
+      const genderEl = document.querySelector('#genderPick .active');
+      return {
+        name: document.getElementById('pName').value.trim(),
+        gender: genderEl ? genderEl.dataset.g : '',
+        age: document.getElementById('pAge').value.trim(),
+        date: document.getElementById('pDate').value
+      };
+    }
+
+    function collectDoctorNotes() {
+      const notes = {};
+      document.querySelectorAll('.doctor-zone textarea').forEach(t => {
+        notes['item' + t.dataset.doc] = t.value.trim();
+      });
+      return notes;
+    }
+
+    function saveDraft() {
+      const payload = {
+        volume: volume.id,
+        patient: collectPatient(),
+        answers: collectAnswers(),
+        doctorNotes: collectDoctorNotes(),
+        draft: true
+      };
+      const key = `tcm_draft_${volume.id}`;
+      localStorage.setItem(key, JSON.stringify(payload));
+      toast('💾 草稿已保存');
+    }
+
+    function loadDraft() {
+      const key = `tcm_draft_${volume.id}`;
+      try {
+        const draft = JSON.parse(localStorage.getItem(key) || 'null');
+        return draft;
+      } catch { return null; }
+    }
+
+    function applyDraft(draft) {
+      if (!draft) return;
+      if (draft.patient) {
+        document.getElementById('pName').value = draft.patient.name || '';
+        if (draft.patient.gender) {
+          document.querySelectorAll('#genderPick span').forEach(s => {
+            if (s.dataset.g === draft.patient.gender) s.classList.add('active');
+          });
+        }
+        document.getElementById('pAge').value = draft.patient.age || '';
+        if (draft.patient.date) document.getElementById('pDate').value = draft.patient.date;
+      }
+      if (draft.answers && Array.isArray(draft.answers)) {
+        draft.answers.forEach(a => {
+          const letters = (a.answer || '').split(',');
+          letters.forEach(l => {
+            const sel = document.querySelector(`.option[data-q="${a.num}"][data-letter="${l}"]`);
+            if (sel) sel.classList.add('selected');
+          });
+        });
+      }
+      if (draft.doctorNotes) {
+        Object.entries(draft.doctorNotes).forEach(([k, v]) => {
+          const ta = document.querySelector(`.doctor-zone textarea[data-doc="${k.replace('item','')}"]`);
+          if (ta) ta.value = v;
+        });
+      }
+      updateProgress();
+    }
+
+    async function submitForm() {
+      const patient = collectPatient();
+      if (!patient.name) {
+        toast('⚠️ 请填写患者姓名', 'warn');
+        document.getElementById('pName').focus();
+        return;
+      }
+      const answers = collectAnswers();
+      if (answers.length === 0) {
+        if (!confirm('您还未选择任何题目答案，确定要提交吗？')) return;
+      }
+      const btn = document.getElementById('btnSubmit');
+      btn.disabled = true;
+      btn.textContent = '提交中...';
+
+      try {
+        const payload = {
+          volume: volume.id,
+          volumeTitle: volume.title,
+          patient,
+          answers,
+          doctorNotes: collectDoctorNotes()
+        };
+        await window.TCM_DB.submit(payload);
+        // 清理草稿
+        localStorage.removeItem(`tcm_draft_${volume.id}`);
+        showSuccess();
+      } catch (e) {
+        console.error(e);
+        toast('❌ 提交失败：' + e.message, 'error');
+        btn.disabled = false;
+        btn.textContent = '✅ 提交问卷';
+      }
+    }
+
+    function showSuccess() {
+      container.innerHTML = `
+        <div class="success-page">
+          <div class="icon">✅</div>
+          <h2>提交成功</h2>
+          <p>感谢您的填写，${esc(volume.title)} 已提交。<br>医生将根据您的答案出具辨证结论和治疗方案。</p>
+          <div class="actions" style="margin-top: 30px;">
+            <a class="btn btn-secondary" href="index.html">返回主页</a>
+            <a class="btn btn-primary" href="question.html?volume=${encodeURIComponent(volume.id)}">再做一次</a>
+          </div>
+        </div>
+      `;
+    }
+
+    function toast(msg, type='info') {
+      const colors = { info: '#43A047', warn: '#FB8C00', error: '#E53935' };
+      const t = document.createElement('div');
+      t.textContent = msg;
+      t.style.cssText = `
+        position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+        background: ${colors[type]}; color: #fff; padding: 10px 20px;
+        border-radius: 6px; font-size: 14px; z-index: 9999;
+        box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+      `;
+      document.body.appendChild(t);
+      setTimeout(() => t.remove(), 2400);
+    }
+
+    // 启动
+    renderQuestionnaire();
+    applyDraft(loadDraft());
+  })();
+  </script>
+</body>
+</html>

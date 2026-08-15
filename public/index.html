@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>中医问诊系统 · 选择问卷</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="container">
+    <div class="home-header">
+      <h1>中医辨证论治 · 患者自测</h1>
+      <div class="intro">
+        选择与您症状相关的卷次作答，不必全部填写。<br>
+        填完后医生将根据您的答案出具辨证结论和治疗方案。
+      </div>
+    </div>
+
+    <div class="volume-grid" id="volumeGrid">
+      <!-- 动态生成卷次卡片 -->
+    </div>
+
+    <div class="home-footer">
+      <a href="admin.html">医生后台入口</a> ·
+      <span>数据存储模式：<strong id="storageMode">加载中...</strong></span>
+    </div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/questions.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    const data = window.QUESTIONS_DATA;
+    const grid = document.getElementById('volumeGrid');
+
+    if (!data || !data.volumes) {
+      grid.innerHTML = '<p style="color:#999;">题目数据未加载</p>';
+      return;
+    }
+
+    grid.innerHTML = data.volumes.map(v => {
+      const totalQ = v.sections.reduce((sum, s) => sum + s.questions.length, 0);
+      const sectionCount = v.sections.length;
+      return `
+        <a class="volume-card" href="question.html?volume=${encodeURIComponent(v.id)}">
+          ${v.required ? '<span class="badge">必答</span>' : ''}
+          <span class="vol-id" style="background:${v.color}">${v.id}</span>
+          <h3>${v.title}</h3>
+          <div class="desc">${v.subtitle}</div>
+          <div class="meta">${sectionCount} 章 · ${totalQ} 题</div>
+        </a>
+      `;
+    }).join('');
+
+    // 显示存储模式
+    const modeEl = document.getElementById('storageMode');
+    modeEl.textContent = '☁️ Render 云端数据库';
+    modeEl.style.color = '#1565C0';
+  })();
+  </script>
+</body>
+</html>

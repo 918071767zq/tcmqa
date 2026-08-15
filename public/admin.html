@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>医生后台 · 问诊系统</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <div class="container" id="root">
+    <!-- 动态渲染 -->
+  </div>
+
+  <div class="detail-modal" id="detailModal">
+    <div class="detail-content" id="detailContent"></div>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/questions.js"></script>
+  <script src="js/common.js"></script>
+  <script src="js/api.js"></script>
+  <script>
+  (function () {
+    'use strict';
+
+    const { esc, formatTime, csvEscape } = window.TCM_UTIL;
+    const root = document.getElementById('root');
+
+    let state = {
+      currentFilter: '全部',
+      currentList: []
+    };
+
+    // ====== 登录页 ======
+    function renderLogin() {
+      root.innerHTML = `
+        <div class="login-box">
+          <h2>🔒 医生后台</h2>
+          <p style="color:#888; font-size:13px; text-align:center; margin-bottom:20px;">
+            请输入管理密钥
+          </p>
+          <input type="password" id="keyInput" placeholder="管理密钥">
+          <button class="btn btn-primary" id="btnLogin">进入后台</button>
+          <div style="text-align:center; margin-top:16px;">
+            <a href="index.html" style="color:#8B4513; font-size:13px;">← 返回患者主页</a>
+          </div>
+        </div>
+      `;
+      document.getElementById('btnLogin').addEventListener('click', doLogin);
+      document.getElementById('keyInput').addEventListener('keydown', e => {
+        if (e.key === 'Enter') doLogin();
+      });
+      setTimeout(() => document.getElementById('keyInput').focus(), 100);
+    }
+
+    async function doLogin() {
+      const k = document.getElementById('keyInput').value.trim();
+      if (!k) return;
+      const btn = document.getElementById('btnLogin');
+      btn.disabled = true;
+      btn.textContent = '验证中...';
+      try {
+        await window.TCM_DB.login(k);
+        loadDashboard();
+      } catch (e) {
+        alert('密钥错误');
+        btn.disabled = false;
+        btn.textContent = '进入后台';
+      }
+    }
+
+    // ====== 加载后台 ======
+    async function loadDashboard() {
+      root.innerHTML = '<p style="text-align:center; padding:60px 0; color:#888;">加载中...</p>';
+      try {
+        state.currentList = await window.TCM_DB.listAll();
+      } catch (e) {
+        if (e.message === 'AUTH_EXPIRED') {
+          renderLogin();
+          return;
+        }
+        state.currentList = [];
+        console.error(e);
+      }
+      renderDashboard();
+    }
+
+    function renderDashboard() {
+      const stats = computeStats(state.currentList);
+      const filterBtns = ['全部', ...new Set(state.currentList.map(s => s.volume))].map(v => `
+        <button class="filter-btn ${state.currentFilter === v ? 'active' : ''}" data-filter="${esc(v)}">
+          ${esc(v)} (${v === '全部' ? state.currentList.length : state.currentList.filter(s => s.volume === v).length})
+        </button>
+      `).join('');
+
+      const list = state.currentFilter === '全部'
+        ? state.currentList
+        : state.currentList.filter(s => s.volume === state.currentFilter);
+
+      const rows = list.map(s => `
+        <tr>
+          <td>${esc(s.volume || '')}</td>
+          <td>${esc(s.patient?.name || '')}</td>
+          <td>${esc(s.patient?.gender || '')}</td>
+          <td>${esc(s.patient?.age || '')}</td>
+          <td>${esc(s.patient?.date || '')}</td>
+          <td>${formatTime(s.submittedAt)}</td>
+          <td>${s.answers?.length || 0}</td>
+          <td>
+            <div class="row-actions">
+              <button data-id="${esc(s.id)}" data-act="view">查看</button>
+              <button data-id="${esc(s.id)}" data-act="del" class="del">删除</button>
+            </div>
+          </td>
+        </tr>
+      `).join('');
+
+      root.innerHTML = `
+        <div class="dashboard-header">
+          <h1>📊 医生后台</h1>
+          <div>
+            <span style="color:#888; font-size:13px; margin-right:12px;">☁️ Render API</span>
+            <button class="btn btn-secondary" id="btnLogout" style="padding:6px 14px; font-size:13px;">退出</button>
+          </div>
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat-card"><div class="num">${stats.total}</div><div class="label">总提交</div></div>
+          <div class="stat-card"><div class="num">${stats.today}</div><div class="label">今日</div></div>
+          <div class="stat-card"><div class="num">${stats.volumes}</div><div class="label">卷次</div></div>
+          <div class="stat-card"><div class="num">${stats.male}</div><div class="label">男</div></div>
+          <div class="stat-card"><div class="num">${stats.female}</div><div class="label">女</div></div>
+        </div>
+
+        <div class="filters">${filterBtns}</div>
+
+        <div style="margin-bottom:12px; display:flex; gap:8px; justify-content:flex-end;">
+          <button class="btn btn-secondary" id="btnExport" style="padding:8px 16px; font-size:13px;">📥 导出 CSV</button>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>卷次</th>
+                <th>姓名</th>
+                <th>性别</th>
+                <th>年龄</th>
+                <th>填表日期</th>
+                <th>提交时间</th>
+                <th>答题数</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="8" style="text-align:center; color:#999; padding:30px;">暂无数据</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+
+      bindDashboardEvents();
+    }
+
+    function bindDashboardEvents() {
+      document.getElementById('btnLogout').addEventListener('click', () => {
+        window.TCM_DB.logout();
+        renderLogin();
+      });
+
+      document.querySelectorAll('.filter-btn').forEach(b => {
+        b.addEventListener('click', () => {
+          state.currentFilter = b.dataset.filter;
+          renderDashboard();
+        });
+      });
+
+      document.querySelectorAll('[data-act="view"]').forEach(b => {
+        b.addEventListener('click', () => {
+          const id = b.dataset.id;
+          const item = state.currentList.find(s => s.id === id);
+          if (item) showDetail(item);
+        });
+      });
+
+      document.querySelectorAll('[data-act="del"]').forEach(b => {
+        b.addEventListener('click', async () => {
+          if (!confirm('确定要删除这条记录吗？')) return;
+          const id = b.dataset.id;
+          try {
+            await window.TCM_DB.remove(id);
+            state.currentList = state.currentList.filter(s => s.id !== id);
+            renderDashboard();
+          } catch (e) {
+            if (e.message === 'AUTH_EXPIRED') { renderLogin(); return; }
+            alert('删除失败: ' + e.message);
+          }
+        });
+      });
+
+      document.getElementById('btnExport').addEventListener('click', exportCSV);
+    }
+
+    function computeStats(list) {
+      const today = new Date().toISOString().slice(0, 10);
+      return {
+        total: list.length,
+        today: list.filter(s => (s.submittedAt || '').slice(0, 10) === today).length,
+        volumes: new Set(list.map(s => s.volume).filter(Boolean)).size,
+        male: list.filter(s => s.patient?.gender === '男').length,
+        female: list.filter(s => s.patient?.gender === '女').length
+      };
+    }
+
+    // ====== 详情 ======
+    function showDetail(item) {
+      const modal = document.getElementById('detailModal');
+      const content = document.getElementById('detailContent');
+      const answersHtml = (item.answers || []).map(a => `
+        <div class="question">
+          <div>
+            <span class="q-num">${a.num}</span>
+            <span class="q-text">${esc(a.question || '')}</span>
+            ${a.multi ? '<span class="q-multi-tag">多选</span>' : ''}
+          </div>
+          <div style="margin-top:8px; padding-left:34px; color:#1B5E20; font-weight:500;">
+            ${esc(a.answerText || a.answer || '')}
+          </div>
+        </div>
+      `).join('');
+
+      const docNotes = item.doctorNotes || {};
+      const docLabels = ['八纲辨证结论', '脏腑辨证', '主要病机', '治疗原则', '推荐方剂', '随症加减', '饮食/生活禁忌'];
+
+      content.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:16px;">
+          <h2>${esc(item.volume || '')} · ${esc(item.patient?.name || '')}</h2>
+          <button class="btn btn-secondary" id="closeDetail" style="padding:6px 14px; font-size:13px;">关闭</button>
+        </div>
+        <div class="patient-info">
+          <h3>患者信息</h3>
+          <div style="color:#555;">
+            姓名：${esc(item.patient?.name || '-')} ·
+            性别：${esc(item.patient?.gender || '-')} ·
+            年龄：${esc(item.patient?.age || '-')} ·
+            填表日期：${esc(item.patient?.date || '-')}<br>
+            提交时间：${formatTime(item.submittedAt)}
+          </div>
+        </div>
+        <h3 style="margin: 20px 0 12px;">📝 患者答案（${(item.answers || []).length} 题）</h3>
+        ${answersHtml || '<p style="color:#999;">无答案</p>'}
+
+        ${Object.values(docNotes).some(v => v) ? `
+          <div class="doctor-zone">
+            <h2>⚕ 医生填写</h2>
+            ${Object.entries(docNotes).map(([k, v]) => v ? `
+              <div class="doctor-item">
+                <label>${esc(docLabels[parseInt(k.replace('item','')) - 1] || '')}</label>
+                <div style="background:#fff; padding:10px; border-radius:4px; border:1px solid #FFB74D; color:#333;">
+                  ${esc(v).replace(/\n/g, '<br>')}
+                </div>
+              </div>
+            ` : '').join('')}
+          </div>
+        ` : ''}
+      `;
+
+      modal.classList.add('show');
+      document.getElementById('closeDetail').addEventListener('click', () => modal.classList.remove('show'));
+      modal.addEventListener('click', e => {
+        if (e.target === modal) modal.classList.remove('show');
+      });
+    }
+
+    // ====== 导出 CSV ======
+    function exportCSV() {
+      const list = state.currentFilter === '全部'
+        ? state.currentList
+        : state.currentList.filter(s => s.volume === state.currentFilter);
+
+      if (list.length === 0) {
+        alert('暂无数据可导出');
+        return;
+      }
+
+      // 找出所有题目作为列
+      const allQ = new Map();
+      list.forEach(s => {
+        (s.answers || []).forEach(a => {
+          allQ.set(`${a.section}_${a.num}`, `${a.section} - ${a.num}. ${a.question || ''}`);
+        });
+      });
+
+      const qCols = Array.from(allQ.values());
+
+      const headers = ['卷次', '姓名', '性别', '年龄', '填表日期', '提交时间',
+                       ...qCols,
+                       '八纲辨证', '脏腑辨证', '主要病机', '治疗原则', '推荐方剂', '随症加减', '饮食禁忌'];
+
+      const rows = list.map(s => {
+        const ansMap = {};
+        (s.answers || []).forEach(a => {
+          ansMap[`${a.section}_${a.num}`] = a.answerText || a.answer;
+        });
+        const dn = s.doctorNotes || {};
+        return [
+          s.volume, s.patient?.name, s.patient?.gender, s.patient?.age,
+          s.patient?.date, formatTime(s.submittedAt),
+          ...qCols.map(c => ansMap[c.split(' - ')[0].split('. ')[0]] || ''),
+          dn.item1, dn.item2, dn.item3, dn.item4, dn.item5, dn.item6, dn.item7
+        ].map(csvEscape).join(',');
+      });
+
+      // BOM 让 Excel 识别 UTF-8
+      const csv = '\ufeff' + headers.map(csvEscape).join(',') + '\n' + rows.join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const today = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `问诊数据_${today}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    // ====== 启动：检查登录状态 ======
+    if (window.TCM_DB.isLoggedIn()) {
+      loadDashboard();
+    } else {
+      renderLogin();
+    }
+  })();
+  </script>
+</body>
+</html>
