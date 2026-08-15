@@ -120,3 +120,4 @@ npm start
 - 后端: Express 4 + sql.js（SQLite WASM 实现，零原生编译依赖）
 - 前端: 原生 HTML/CSS/JS（无框架、无构建工具）
 - 部署: Render Web Service
+# tcmqa
